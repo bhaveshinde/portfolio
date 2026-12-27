@@ -454,52 +454,61 @@
     });
   })();
 
-  // the wire: one line through every section label, from the intro to the contact cards.
-  // It draws itself down to the middle of the screen as you scroll; each section's dot lights as the line reaches it.
+  // the wire: one straight line through the centre of every section dot, from the intro to the contact cards.
+  // Its tip eases toward a target that follows the scroll, so wheel steps glide instead of jumping,
+  // and the target reaches the last dot exactly when the page is scrolled to the bottom, on any screen height.
   (function(){
     const svg = document.getElementById('wire'), trace = document.getElementById('trace'), ghost = document.getElementById('ghost'), head = document.getElementById('head');
     const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
-    let len = 0, dots = [], ys = [], endY = 0;
     const NS = 'http://www.w3.org/2000/svg';
+    let x = 0, y0 = 0, y1 = 0, ys = [], dots = [], cur = 0, target = 0, raf = 0;
+    const docY = el => { const r = el.getBoundingClientRect(); return r.top + scrollY + r.height / 2; };
     const build = () => {
-      const labels = [...document.querySelectorAll('.path')];
-      if (!labels.length) return;
+      const labels = [...document.querySelectorAll('.path')], last = document.querySelector('.cbtns');
+      if (!labels.length || !last) return;
       const docH = document.documentElement.scrollHeight;
       svg.setAttribute('height', docH); svg.style.height = docH + 'px';
       const col = document.querySelector('.col').getBoundingClientRect();
-      // on wide screens the line sits just outside the text column; on phones it runs in the left gutter
-      const x = col.left > 56 ? col.left - 18 : 9;
-      const pts = labels.map(l => { const r = l.getBoundingClientRect(); return r.top + scrollY + r.height / 2; });
-      const last = document.querySelector('.cbtns'); const lr = last.getBoundingClientRect();
-      endY = lr.top + scrollY + lr.height / 2;
-      // gentle S-bends between labels so it reads as one drawn line, not a ruler
-      let d = 'M' + x + ' ' + (pts[0] - 40);
-      pts.forEach((y, i) => { const prev = i ? pts[i - 1] : pts[0] - 40; const mid = (prev + y) / 2; const sway = i % 2 ? 6 : -6; d += ' C' + (x + sway) + ' ' + mid + ' ' + (x - sway) + ' ' + mid + ' ' + x + ' ' + y; });
-      d += ' L' + x + ' ' + endY;
+      x = Math.round(col.left > 56 ? col.left - 18 : 9) + .5;   // half pixel keeps a 1.5px line crisp
+      ys = labels.map(docY).concat([docY(last)]).map(Math.round);
+      y0 = ys[0] - 40; y1 = ys[ys.length - 1];
+      const d = 'M' + x + ' ' + y0 + ' V' + y1;
       trace.setAttribute('d', d); ghost.setAttribute('d', d);
       dots.forEach(c => c.remove());
-      ys = pts.concat([endY]);
       dots = ys.map(y => { const c = document.createElementNS(NS, 'circle'); c.setAttribute('cx', x); c.setAttribute('cy', y); c.setAttribute('r', 4); svg.appendChild(c); return c; });
-      svg.appendChild(head);
-      len = trace.getTotalLength(); trace.style.strokeDasharray = len + ' ' + len;
-      update();
+      svg.appendChild(head); head.setAttribute('cx', x);
+      trace.style.strokeDasharray = (y1 - y0) + ' ' + (y1 - y0);
+      target = goal(); if (!cur || reduce) cur = target; paint();
     };
-    // map a page y to a length along the path (the path only ever moves downward)
-    const lenAt = y => { let lo = 0, hi = len; for (let k = 0; k < 18; k++){ const m = (lo + hi) / 2; if (trace.getPointAtLength(m).y < y) lo = m; else hi = m; } return lo; };
-    const update = () => {
-      if (!len) return;
-      const reach = reduce ? 1e9 : scrollY + innerHeight * .6;
-      const L = reach >= endY ? len : lenAt(reach);
-      trace.style.strokeDashoffset = len - L;
-      const pt = trace.getPointAtLength(L); head.setAttribute('cx', pt.x); head.setAttribute('cy', pt.y);
-      head.style.opacity = L >= len - 1 || L <= 1 ? 0 : 1;
-      dots.forEach((c, i) => { const on = ys[i] <= reach; c.classList.toggle('on', on); c.setAttribute('r', on ? 5 : 4); });
+    // where the tip should be: 60% down the screen, sliding to the very end as you reach the bottom
+    const goal = () => {
+      if (reduce) return y1;
+      const max = document.documentElement.scrollHeight - innerHeight;
+      const p = max > 0 ? Math.min(1, scrollY / max) : 1;
+      const ease = p > .85 ? (p - .85) / .15 : 0;          // last 15% of the scroll pulls the tip to the end
+      const y = scrollY + innerHeight * .6 + ease * (y1 - (max + innerHeight * .6));
+      return Math.max(y0, Math.min(y1, p >= .999 ? y1 : y));
     };
-    let raf = 0; const onScroll = () => { if (!raf) raf = requestAnimationFrame(() => { raf = 0; update(); }); };
-    addEventListener('scroll', onScroll, {passive: true});
+    const paint = () => {
+      const L = cur - y0, total = y1 - y0;
+      trace.style.strokeDashoffset = total - L;
+      head.setAttribute('cy', cur.toFixed(1));
+      head.style.opacity = L > 2 && L < total - 2 ? 1 : 0;
+      dots.forEach((c, i) => { const on = ys[i] <= cur + .5; if (c.classList.contains('on') !== on){ c.classList.toggle('on', on); c.setAttribute('r', on ? 5 : 4); } });
+    };
+    const loop = () => {
+      const diff = target - cur;
+      cur = Math.abs(diff) < .3 ? target : cur + diff * .18;   // smooth follow
+      paint();
+      raf = cur === target ? 0 : requestAnimationFrame(loop);
+    };
+    const kick = () => { target = goal(); if (!raf) raf = requestAnimationFrame(loop); };
+    addEventListener('scroll', kick, {passive: true});
     addEventListener('resize', build); addEventListener('load', build);
     document.fonts && document.fonts.ready.then(build);
-    document.querySelectorAll('img').forEach(i => i.addEventListener('load', build));
+    document.querySelectorAll('img').forEach(i => { if (!i.complete) i.addEventListener('load', build); i.addEventListener('error', () => setTimeout(build, 0)); });
+    // any later layout change (photos, fonts, theme switch) re-measures the dots
+    if ('ResizeObserver' in window) new ResizeObserver(() => build()).observe(document.body);
     build();
   })();
 </script>
